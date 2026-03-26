@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Elite Weather Command Center</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+    <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
+
+    <style>
+        body { 
+            margin: 0; 
+            font-family: Arial, sans-serif; 
+            /* Default Safe Blue Tint */
+            background: radial-gradient(circle at center, #0f2027, #203a43, #2c5364); 
+            color: white; 
+            overflow-x: hidden; 
+            transition: background 0.8s ease; /* Smooth fade effect */
+        }
+        h1 { text-align: center; padding: 15px; font-weight: 900; letter-spacing: 2px; }
+        .dashboard { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; padding: 20px; }
+        .panel { background: rgba(255,255,255,0.08); backdrop-filter: blur(10px); border-radius: 15px; padding: 20px; border: 1px solid rgba(255,255,255,0.1); }
+        
+        .station-header { display: flex; gap: 10px; margin-bottom: 15px; }
+        select, input[type="text"] { flex: 1; padding: 10px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.5); color: white; font-weight: bold; }
+
+        .control-row { display: flex; align-items: center; margin-bottom: 10px; }
+        .control-row label { width: 140px; font-weight: 900; font-size: 13px; text-transform: uppercase; }
+        input[type=range] { width: 150px; margin: 0 15px; cursor: pointer; }
+        .slider-val { font-weight: bold; width: 40px; color: white; }
+
+        button { width: 100%; padding: 12px; border-radius: 8px; border: none; cursor: pointer; background: linear-gradient(to right, #00c6ff, #0072ff); color: white; font-weight: bold; margin-top: 10px; }
+        
+        #map { height: 350px; border-radius: 12px; margin-top: 10px; }
+        
+        .tactical-box { background: rgba(0,0,0,0.3); padding: 15px; border-radius: 10px; margin-top: 20px; border: 1px dashed rgba(255,255,255,0.4); }
+        .dist-result { font-size: 14px; color: #00c6ff; font-weight: bold; margin-top: 8px; text-align: center; }
+
+        .gauge { font-size: 32px; text-align: center; margin-top: 20px; font-weight: 900; }
+        #result { font-size: 15px; margin-top: 10px; font-weight: bold; white-space: pre-line; }
+        canvas { background: rgba(0,0,0,0.3); border-radius: 12px; }
+    </style>
+</head>
+
+<body>
+
+<h1>🌍 WEATHER COMMAND CENTER</h1>
+
+<div class="dashboard">
+    <div class="panel">
+        <h3>Station Management</h3>
+        <div class="station-header">
+            <select id="stationSelect" onchange="switchStation()"></select>
+            <button onclick="addNewStation()" style="width: auto; margin:0; background: #11998e;">+ ADD</button>
+        </div>
+
+        <label style="font-size: 11px; opacity: 0.8; font-weight: 900;">STATION NAME</label>
+        <input type="text" id="stationName" oninput="updateStationName()" style="width:100%; margin-bottom: 15px;">
+
+        <div class="control-row"><label>Temperature</label><input type="range" id="temperature" min="0" max="60" oninput="syncData('temperature', this.value)"><output class="slider-val" id="tOut"></output></div>
+        <div class="control-row"><label>Humidity</label><input type="range" id="humidity" min="0" max="100" oninput="syncData('humidity', this.value)"><output class="slider-val" id="hOut"></output></div>
+        <div class="control-row"><label>Pressure</label><input type="range" id="pressure" min="900" max="1100" oninput="syncData('pressure', this.value)"><output class="slider-val" id="pOut"></output></div>
+        <div class="control-row"><label>Wind Speed</label><input type="range" id="windSpeed" min="0" max="150" oninput="syncData('windSpeed', this.value)"><output class="slider-val" id="wOut"></output></div>
+        <div class="control-row"><label>Rainfall</label><input type="range" id="rainfall" min="0" max="200" oninput="syncData('rainfall', this.value)"><output class="slider-val" id="rOut"></output></div>
+        <div class="control-row"><label>Air Quality</label><input type="range" id="aqi" min="0" max="400" oninput="syncData('aqi', this.value)"><output class="slider-val" id="aOut"></output></div>
+
+        <button onclick="analyze()">ANALYZE STATION</button>
+        <div id="result">Waiting for telemetry...</div>
+        <div class="gauge" id="riskGauge">🟢 SAFE</div>
+
+        <div class="tactical-box">
+            <label style="font-weight:900; font-size: 11px;">📐 NETWORK DISTANCE CHECK</label>
+            <div style="display:flex; gap:5px; margin-top:10px;">
+                <select id="distFrom"></select>
+                <select id="distTo"></select>
+            </div>
+            <button onclick="calculateDist()" style="background:#444;">Measure Distance</button>
+            <div id="distOutput" class="dist-result">Select two nodes</div>
+        </div>
+    </div>
+
+    <div class="panel">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+            <h3 style="margin:0;">Tactical Network Map</h3>
+            <div>
+                <input type="checkbox" id="heatCheck" onclick="toggleHeat()"> 
+                <label style="font-size:12px; font-weight:900;">HEATMAP</label>
+            </div>
+        </div>
+        <div id="map"></div>
+        <h3 style="margin-top:20px;">Station History</h3>
+        <canvas id="tempChart" height="150"></canvas>
+    </div>
+</div>
+
+<script>
+    // Added lastRiskColor to state to remember theme
+    let stations = [{ 
+        id: Date.now(), name: "Base Station", lat: 13.08, lng: 80.27, 
+        temperature: 30, humidity: 50, pressure: 1000, windSpeed: 20, 
+        rainfall: 10, aqi: 80, history: [], report: "", lastRiskColor: "safe" 
+    }];
+    let activeId = stations[0].id;
+    let markers = {};
+    let heatLayer = null;
+
+    var map = L.map('map').setView([13.08, 80.27], 6);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+    var tempChart = new Chart(document.getElementById('tempChart'), {
+        type: 'line',
+        data: { labels: [], datasets: [{ label: 'Temp', data: [], borderColor: 'cyan', fill: true, backgroundColor: 'rgba(0,255,255,0.1)', tension: 0.3 }] }
+    });
+
+    function init() {
+        renderLists();
+        stations.forEach(s => addMarker(s));
+        updateUI();
+    }
+
+    function addMarker(s) {
+        let m = L.marker([s.lat, s.lng], {draggable: true}).addTo(map);
+        m.bindPopup(s.name);
+        m.on('dragend', (e) => { s.lat = e.target.getLatLng().lat; s.lng = e.target.getLatLng().lng; updateHeat(); });
+        m.on('click', () => { activeId = s.id; document.getElementById('stationSelect').value = activeId; switchStation(); });
+        markers[s.id] = m;
+    }
+
+    function addNewStation() {
+        let id = Date.now();
+        let center = map.getCenter();
+        stations.push({ 
+            id, name: "Node_"+stations.length, lat: center.lat, lng: center.lng, 
+            temperature: 25, humidity: 40, pressure: 1010, windSpeed: 10, 
+            rainfall: 0, aqi: 50, history: [], report: "", lastRiskColor: "safe" 
+        });
+        addMarker(stations[stations.length-1]);
+        renderLists();
+        activeId = id;
+        switchStation();
+    }
+
+    function renderLists() {
+        let html = stations.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
+        document.getElementById('stationSelect').innerHTML = html;
+        document.getElementById('distFrom').innerHTML = html;
+        document.getElementById('distTo').innerHTML = html;
+    }
+
+    function applyTheme(type) {
+        if(type === "danger") {
+            document.body.style.background = "linear-gradient(to right, #8e0e00, #1f1c18)";
+        } else if(type === "moderate") {
+            document.body.style.background = "linear-gradient(to right, #f7971e, #ffd200)";
+        } else {
+            document.body.style.background = "radial-gradient(circle at center, #0f2027, #203a43, #2c5364)";
+        }
+    }
+
+    function switchStation() {
+        activeId = Number(document.getElementById('stationSelect').value);
+        let s = stations.find(x => x.id === activeId);
+        map.panTo([s.lat, s.lng]);
+        tempChart.data.labels = s.history.map(h => h.time);
+        tempChart.data.datasets[0].data = s.history.map(h => h.temp);
+        tempChart.update();
+        applyTheme(s.lastRiskColor); // Apply saved color for this station
+        updateUI();
+    }
+
+    function syncData(key, val) {
+        let s = stations.find(x => x.id === activeId);
+        s[key] = parseFloat(val);
+        updateUI();
+        updateHeat();
+    }
+
+    function updateUI() {
+        let s = stations.find(x => x.id === activeId);
+        document.getElementById('stationName').value = s.name;
+        ['temperature','humidity','pressure','windSpeed','rainfall','aqi'].forEach(k => {
+            document.getElementById(k).value = s[k];
+            document.getElementById(k.charAt(0)+'Out').innerText = s[k];
+        });
+        document.getElementById('result').innerText = s.report || "Awaiting Analysis...";
+    }
+
+    function calculateDist() {
+        let s1 = stations.find(x => x.id == document.getElementById('distFrom').value);
+        let s2 = stations.find(x => x.id == document.getElementById('distTo').value);
+        const R = 6371;
+        const dLat = (s2.lat-s1.lat) * Math.PI/180;
+        const dLon = (s2.lng-s1.lng) * Math.PI/180;
+        const a = Math.sin(dLat/2)**2 + Math.cos(s1.lat*Math.PI/180)*Math.cos(s2.lat*Math.PI/180)*Math.sin(dLon/2)**2;
+        const dist = R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+        document.getElementById('distOutput').innerText = `DISTANCE: ${dist.toFixed(2)} km`;
+    }
+
+    function toggleHeat() {
+        if (document.getElementById('heatCheck').checked) {
+            if(!heatLayer) heatLayer = L.heatLayer([], {radius: 30, blur: 15}).addTo(map);
+            heatLayer.setLatLngs(stations.map(s => [s.lat, s.lng, s.temperature/60]));
+        } else {
+            if(heatLayer) { map.removeLayer(heatLayer); heatLayer = null; }
+        }
+    }
+    function updateHeat() { if(heatLayer) toggleHeat(); }
+
+    function analyze() {
+        let s = stations.find(x => x.id === activeId);
+        fetch("http://localhost:8080/analyze", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(s)
+        }).then(res => res.text()).then(res => {
+            s.report = res;
+            let g = document.getElementById("riskGauge");
+            
+            if(res.includes("🔴")) {
+                g.innerText = "🔴 HIGH RISK";
+                s.lastRiskColor = "danger";
+            } else if(res.includes("🟠") || res.includes("🟡")) {
+                g.innerText = "🟠 MODERATE";
+                s.lastRiskColor = "moderate";
+            } else {
+                g.innerText = "🟢 SAFE";
+                s.lastRiskColor = "safe";
+            }
+            
+            s.history.push({ time: new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}), temp: s.temperature });
+            if(s.history.length > 10) s.history.shift();
+            
+            switchStation(); // Re-trigger to apply new theme and chart
+        });
+    }
+
+    function updateStationName() {
+        let s = stations.find(x => x.id === activeId);
+        s.name = document.getElementById('stationName').value;
+        markers[s.id].setPopupContent(s.name);
+        renderLists();
+        document.getElementById('stationSelect').value = activeId;
+    }
+
+    init();
+</script>
+</body>
+</html>
